@@ -1,0 +1,9 @@
+# 虚拟环境与运行时产物
+.venv/
+logs/
+__pycache__/
+*.pyc
+
+# 开发期探测脚本与截图，不随发布
+research/
+.screenshots/
