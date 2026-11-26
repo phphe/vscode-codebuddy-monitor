@@ -37,6 +37,7 @@ TAB_SUFFIX = " Close tab"
 
 RUNNING = "running"
 WAITING = "waiting"
+NEED_INPUT = "need_input"
 ERROR = "error"
 UNREAD = "unread"
 IDLE = "idle"
@@ -47,7 +48,7 @@ PREFIX_MAP = (
     ("Error ", ERROR),
     ("Unread ", UNREAD),
 )
-ACTIVE_STATES = (RUNNING, WAITING)
+ACTIVE_STATES = (RUNNING, WAITING, NEED_INPUT)
 DONE_STATES = (IDLE, UNREAD)
 
 CREATE_NO_WINDOW = 0x08000000
@@ -195,7 +196,8 @@ def parse_tabs(children):
                 continue
             raw = ch.Name or ""
             state, title = parse_tab_name(raw)
-            tabs.append({"title": title, "state": state, "raw": raw, "selected": None})
+            tabs.append({"title": title, "state": state, "raw": raw,
+                         "selected": "session-tab-active" in cls.split()})
         except Exception:  # noqa: BLE001
             continue
     return tabs
@@ -208,7 +210,72 @@ def scan_windows(log: Logger):
         log(f"枚举窗口失败: {err}", "WARN")
     for win in windows:
         win["container"] = find_tabs_container(win)
+        win["input_area"] = find_chat_input_area(win)
     return windows
+
+
+CHAT_INPUT_AREA_CLASS = "cb-chat-module_input-area-container"
+QUESTION_CLASS_PREFIX = "question-floating-module_"
+QUESTION_FALLBACK_TEXT = "自定义回答"
+
+
+def find_chat_input_area(win, timeout: float = 0.2):
+    """定位 CodeBuddy 聊天输入区容器（提问卡出现在它下面）。找不到返回 None。"""
+    import uiautomation as auto
+
+    try:
+        chat = auto.GroupControl(searchFromControl=win["control"], searchDepth=45,
+                                 AutomationId="chat-container")
+        if not chat.Exists(timeout, 0.05):
+            return None
+        queue = [(chat, 0)]
+        while queue:
+            node, depth = queue.pop(0)
+            if depth >= 8:
+                continue
+            for ch in node.GetChildren():
+                try:
+                    cls = ch.ClassName or ""
+                except Exception:  # noqa: BLE001
+                    continue
+                if CHAT_INPUT_AREA_CLASS in cls:
+                    return ch
+                queue.append((ch, depth + 1))
+    except Exception:  # noqa: BLE001  (含 COMError -2147220991)
+        pass
+    return None
+
+
+def has_question_card(win) -> bool:
+    """输入区里是否出现了提问卡（选项按钮 / 自定义回答框）。只读，不点击。"""
+    area = win.get("input_area")
+    if area is None:
+        return False
+    try:
+        if not area.Exists(0.05):
+            win["input_area"] = None
+            return False
+        queue = [(area, 0)]
+        while queue:
+            node, depth = queue.pop(0)
+            if depth >= 10:
+                continue
+            for ch in node.GetChildren():
+                try:
+                    cls = ch.ClassName or ""
+                    name = ch.Name or ""
+                except Exception:  # noqa: BLE001
+                    continue
+                if cls.startswith(QUESTION_CLASS_PREFIX) and (
+                        "_questionFloating" in cls or "_optionItem" in cls or "_customInput" in cls):
+                    return True
+                # 结构缺失时的退路：按输入框占位文案判断（可能随版本/语言变化）
+                if ch.ControlTypeName == "EditControl" and QUESTION_FALLBACK_TEXT in name:
+                    return True
+                queue.append((ch, depth + 1))
+    except Exception:  # noqa: BLE001
+        win["input_area"] = None
+    return False
 
 
 def poll_cached(wins, log: Logger):
@@ -232,6 +299,19 @@ def poll_cached(wins, log: Logger):
             except Exception:  # noqa: BLE001
                 win["container"] = None
                 continue
+        card = has_question_card(win)
+        if card:
+            for tab in tabs:
+                if tab.get("selected") and tab["state"] == RUNNING:
+                    tab["state"] = NEED_INPUT
+            if not win.get("_card_logged"):
+                win["_card_logged"] = True
+                names = [t["title"] for t in tabs if t.get("selected")]
+                shown = repr(names[0]) if names else "(无选中会话)"
+                log(f"[{win['hwnd']}] 检测到提问卡（等待用户回答）: {shown}")
+        elif win.get("_card_logged"):
+            win["_card_logged"] = False
+            log(f"[{win['hwnd']}] 提问卡已消失", "DEBUG")
         snaps.append({"hwnd": win["hwnd"], "pid": win["pid"], "title": win.get("title", ""),
                       "ok": True, "tabs": tabs})
     return snaps
@@ -387,6 +467,8 @@ class Tracker:
         hwnd, tab_title = key
         if new == WAITING:
             self.notify(hwnd, "waiting", tab_title)
+        elif new == NEED_INPUT:
+            self.notify(hwnd, "need_input", tab_title)
         elif new == ERROR:
             self.notify(hwnd, "error", tab_title)
         elif new in DONE_STATES and old in ACTIVE_STATES:
@@ -480,6 +562,7 @@ class App:
         titles = {
             "done": "CodeBuddy 任务完成",
             "waiting": "CodeBuddy 需要你确认",
+            "need_input": "CodeBuddy 等你回答",
             "error": "CodeBuddy 任务出错",
         }
         title = titles.get(kind, "CodeBuddy 状态变化")
@@ -547,6 +630,7 @@ class App:
 STATE_LABELS = {
     RUNNING: "工作中",
     WAITING: "待确认",
+    NEED_INPUT: "等你回答",
     ERROR: "出错",
     UNREAD: "未读",
     IDLE: "空闲",
@@ -603,7 +687,7 @@ class Tray:
         windows = [s for s in snaps if s.get("ok")]
         states = [tab["state"] for s in windows for tab in s["tabs"]]
         summary = "空闲"
-        for state in (ERROR, WAITING, RUNNING, UNREAD):
+        for state in (ERROR, NEED_INPUT, WAITING, RUNNING, UNREAD):
             if state in states:
                 summary = STATE_LABELS[state]
                 break

@@ -80,6 +80,18 @@ CodeBuddy 的会话 tab 在无障碍树里是 `TabItemControl`，名称带状态
 | `Unread 迁移 xxx Close tab` | 已完成、未查看 |
 | `迁移 xxx Close tab` | 空闲 / 已完成 |
 
+### 等你回答（need_input）
+
+CodeBuddy 在任务中途向你提问时，**tab 前缀仍然是 `Running `**，但聊天区会插入一张提问卡，工具据此判定为
+`need_input`（等你回答）。提问卡的结构特征（实测）：
+
+- 卡片容器：`GroupControl`，ClassName 以 `question-floating-module_` 开头，并含 `_questionFloating`
+- 选项按钮：`ButtonControl`，ClassName 含 `_optionItem`，Name 形如 `A 选项文本`
+- 自定义回答框：`EditControl`，ClassName 含 `_customInput`，占位文案「输入自定义回答…」
+
+只要当前选中的会话处于 `Running` 且输入区出现提问卡，该会话就标记为 `need_input`；同一张提问卡只提醒一次，
+你回答后卡片消失，状态回到 `running` / `idle` 等正常流程。判定只读 UIA，不会点击任何按钮。
+
 工具只做定向读取：在窗口里按 ClassName 找 `session-tabs` 容器，读它的直接子节点，不做全树遍历；
 容器元素会缓存复用，单次轮询约几毫秒。
 
@@ -115,6 +127,7 @@ CodeBuddy 的会话 tab 在无障碍树里是 `TabItemControl`，名称带状态
 ## 提醒规则
 
 - 只有“状态发生变化且新状态持续 `--confirm` 秒”才提醒；运行中开始新任务不会提醒。
+- `Running → need_input`（聊天区出现提问卡）算一次状态变化，会提醒一次；卡片存在期间不会反复提醒。
 - **完成**只按边沿判断：`Running` / `Waiting for confirmation` → 无前缀（或 `Unread`）才算完成；
   首次发现某个会话时只记基线，不会把“还没开始”当成完成。
 - **当前在前台的 VS Code 窗口不提醒**（你正看着它），其他窗口照常提醒。
@@ -123,6 +136,8 @@ CodeBuddy 的会话 tab 在无障碍树里是 `TabItemControl`，名称带状态
 ## 已知限制
 
 - 只适配 CodeBuddy 面板的 tab aria-label（`tencent-cloud.coding-copilot`）；其它 agent 插件（Continue、Copilot Chat 等）不保证可用。
+- `need_input` 依赖 CodeBuddy 前端的 CSS Module 类名前缀 `question-floating-module_*`（`_questionFloating` / `_optionItem` / `_customInput`）；
+  若某版本改掉这些类名，会退回按输入框占位文案「自定义回答」匹配，该文案可能随版本或界面语言变化，届时需更新判据。
 - 需要 CodeBuddy 面板处于打开状态（辅助侧栏里）；面板没开时该窗口不监视，打开后最多 `--rescan` 秒自动纳入。
 - 通知依赖协议注册与 AUMID；未注册成功时只在日志里记录状态变化，点击通知无法切窗。
 - 开启“勿扰 / 专注助手”时不会弹横幅，通知只会进通知中心（系统行为，与本工具无关）。
